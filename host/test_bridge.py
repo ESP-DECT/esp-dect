@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ["HANDSET_TPUI"] = "fadd"
 import tempfile  # noqa: E402
 os.environ["DECT_STATE"] = tempfile.mkdtemp()  # not your state/: defaults only
-from dectbridge import bridge, config, gigaset, hass, http_api, ies, link  # noqa: E402
+from dectbridge import bridge, clock, config, gigaset, hass, http_api, ies, link  # noqa: E402
 
 config.log = lambda *a, **k: None
 for m in (bridge, hass, http_api):
@@ -482,6 +482,45 @@ class TestBridgeSip(unittest.TestCase):
         self.assertEqual(self.esp.cmds(b"send")[-1], b"send 6462" + gigaset.handset_name("1001").hex().encode())
         self.br.set_idle_name("1001")  # sent already
         self.assertEqual(len(self.esp.cmds(b"page")), 1)
+
+
+class ClockTest(unittest.TestCase):
+    """The crystal fit, on frames every 10 ms from a crystal fast by 3932 ppb, with USB and scheduler delays."""
+
+    def frames(self, seconds, x_ppb, seed=1):
+        import random
+        rnd = random.Random(seed)
+        for i in range(seconds * 100):
+            true_s = i * 0.01
+            esp_us = int(true_s * (1 + x_ppb * 1e-9) * 1e6 + 7e9)
+            delay = 0.0002 + rnd.expovariate(1 / 0.002)  # mostly a few ms, never less than 0.2 ms
+            if rnd.random() < 0.02:
+                delay += 0.05  # a busy host now and then
+            yield 1000.0 + true_s + delay, esp_us
+
+    def test_one_minute(self):
+        fit = clock.ClockFit()
+        for host_s, esp_us in self.frames(60, 3932):
+            fit.add(host_s, esp_us)
+        ppb, err, span = fit.estimate()
+        self.assertAlmostEqual(ppb, 3932, delta=3 * err)
+        self.assertLess(err, 300)
+        self.assertGreater(span, 55)
+
+    def test_slow_crystal_and_too_short(self):
+        fit = clock.ClockFit()
+        for host_s, esp_us in self.frames(5, -12000):
+            fit.add(host_s, esp_us)
+        self.assertIsNone(fit.estimate())  # under 10 s
+        fit = clock.ClockFit()
+        for host_s, esp_us in self.frames(120, -12000, seed=2):
+            fit.add(host_s, esp_us)
+        self.assertAlmostEqual(fit.estimate()[0], -12000, delta=200)
+
+    def test_store(self):
+        clock.save("02:00:00:00:00:01", 3932.4, 40, 60)
+        self.assertEqual(clock.load("02:00:00:00:00:01")["ppb"], 3932)
+        self.assertIsNone(clock.load("other"))
 
 
 if __name__ == "__main__":

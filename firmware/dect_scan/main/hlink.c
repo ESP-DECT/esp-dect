@@ -110,6 +110,15 @@ void hl_up(struct hlink *h, uint8_t status, const uint8_t *g726_40)
 	h->n_up++;
 }
 
+void hl_time(struct hlink *h, uint32_t seq)
+{
+	uint8_t p[12];
+	const uint64_t us = (uint64_t)esp_timer_get_time(); /* the systimer: the crystal, not the ppb correction */
+	for (int i = 0; i < 4; i++) p[i] = (uint8_t)(seq >> (8 * i));
+	for (int i = 0; i < 8; i++) p[4 + i] = (uint8_t)(us >> (8 * i));
+	send_frame(h, 'T', p, sizeof p);
+}
+
 void hl_event(struct hlink *h, const char *fmt, ...)
 {
 	char t[64];

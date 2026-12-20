@@ -25,6 +25,7 @@ test, internet radio, Home Assistant Assist or a SIP account.
 
 | Feature | Status |
 |---|---|
+| Crystal offset measured against the PC's NTP clock, per board, radio off | ✅ (handset lock with it: 🧪) |
 | Registration: PIN (default `0000`), DSAA key allocation and authentication, location registration | ✅ |
 | Calls from the handset, release from either side | ✅ |
 | Two-way audio: G.726 32 kbit/s | ✅ |
@@ -95,21 +96,29 @@ Use a new shell (without ESP-IDF's environment) for the bridge: ESP-IDF's Python
 ### 2. Set the clock offset
 
 A DECT handset only locks to a base whose clock is within a few ppm. The ESP32-S3's crystal is often further off
-than that, so the firmware corrects it in software, in ppb (parts per billion). The tested board needed
-`+13000`; yours will be different. There are three ways to find the value:
+than that, so the firmware corrects it in software, in ppb (parts per billion). The tested boards needed `+13000`
+and `+5900`; yours will be different.
 
-- **From a DECT base nearby** (best, and receive only): `python3 tools/esp_cmd.py -t60 scan xtal` measures the
-  offset against that base and prints the value (`xtal: 0 -> N ppb`).
-- **With an SDR:** run `tools/beacon_watch.sh 30` and read the `cfo` column of the ESP's own beacon packets.
-  At 1.9 GHz, 1 kHz is about 530 ppb. This is only as accurate as the SDR's own clock.
-- **By trying:** if the handset never sees the base, try `--ppb` in steps of about 5000, both positive and
-  negative, from -30000 to 30000.
-
-Save the value in `state/bridge.env`, so the bridge always uses it:
+**The bridge measures it for you**, against the PC's clock, which NTP keeps right. The ESP can't reach an NTP server
+itself (its Wi-Fi radio is the DECT radio), so it sends its own timer over USB and the PC compares the two. The
+radio stays off, and no other base or SDR is needed. It happens on the first start with a new board, or on demand:
 
 ```sh
-mkdir -p state && echo "DECT_PPB=13000" >> state/bridge.env
+python3 host/dect_bridge.py --calibrate     # about 30 s; saves the value for this board
 ```
+
+The value is kept per board (by its USB serial number) in `state/xtal.json`. Every run of the bridge measures the
+crystal again in the background, and a run of two minutes or more updates the stored value. The PC's clock must be
+NTP-synchronised (`timedatectl` shows `System clock synchronized: yes`).
+
+Other ways, for a PC without NTP, or as a check:
+
+- **From a DECT base nearby** (receive only): `python3 tools/esp_cmd.py -t60 "scan 200" xtal` measures the offset
+  against that base and prints the value (`xtal: 0 -> N ppb`). Bases are only accurate to a few ppm themselves.
+- **With an SDR:** run `tools/beacon_watch.sh 30` and read the `cfo` column of the ESP's own beacon packets.
+  At 1.9 GHz, 1 kHz is about 530 ppb. This is only as accurate as the SDR's own clock.
+
+Give such a value with `--ppb`, or as `DECT_PPB=` in `state/bridge.env` (used when there is no NTP measurement).
 
 ### 3. Register the handset
 
@@ -261,7 +270,7 @@ third_party/esp-sdr   upstream esp-sdr headers
 firmware/dect_scan    the firmware: console commands, beacon, the base station (fp_mac.c), the host link (hlink.c)
 host/                 PC side: stack tests (make test), capture decoder (dect_file), G.726 codec
 host/dectbridge/      the bridge: link (host link), ies, bridge (calls), services (audio), screen (display menus),
-                      dialplan, hass, sip, gigaset, http_api, cli; tests in host/test_bridge.py
+                      dialplan, hass, sip, gigaset, http_api, clock (crystal vs NTP), cli; tests in host/test_bridge.py
 tools/                flash.sh, esp_cmd.py (console commands), esp_dump.py, beacon_watch.sh
 state/                local, not in git
 ```
@@ -276,10 +285,10 @@ python3 tools/esp_cmd.py -t100 "ppb 0" "fp 0 90 8 open"    # base station alone 
 
 Commands: `fp <carrier> <seconds> [txgain] [open] [nokey] [pin=NNNN] [audio=N] [host] [test|testrev]`, `keys`,
 `beacon`, `scan [n]`, `listen <carrier> [n]`, `raw <carrier>`, `dump`, `xtal`, `band eu|us`, `gain <n|-1>`,
-`ppb <n>`, `iq auto|normal|swapped`, `rxbench`, `rxbench32`, `authtest`, `reset`.
+`ppb <n>`, `clock <seconds>` (timer frames for the NTP measurement, radio off), `iq auto|normal|swapped`, `rxbench`, `rxbench32`, `authtest`, `reset`.
 
 The host link ([`firmware/dect_scan/main/hlink.h`](firmware/dect_scan/main/hlink.h)) uses binary frames
-`A5 5A type len payload`, mixed into the console text: audio, call events and commands.
+`A5 5A type len payload`, mixed into the console text: audio, call events, timer frames and commands.
 
 ## Regulatory note
 

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The ESP's host link over the USB console: frames A5 5A type len payload between text lines.
-ESP -> host: 'U' one frame of call audio (flags, 40 octets G.726), 'E' events (text). Host -> ESP: 'D' audio,
+ESP -> host: 'U' one frame of call audio (flags, 40 octets G.726), 'E' events (text), 'T' time (u32 sequence, u64
+ESP microseconds; see clock.py). Host -> ESP: 'D' audio,
 'C' commands: hangup, quit, ping, ring <tpui> !<hex IEs>, send <hex NWK message>, info <hex CC-INFO IEs>,
 facility <hex IEs>, page <tpui> (a link, no call)."""
 import threading, time
@@ -16,6 +17,7 @@ class Esp:
     def __init__(self, port):
         self.s = serial.Serial(port, 115200, timeout=0.05)
         self.wlock = threading.Lock()
+        self.rx_time = 0.0  # time.monotonic() when the frame just yielded had arrived (at the latest)
 
     def send(self, typ, payload):
         with self.wlock:
@@ -69,7 +71,13 @@ class Esp:
         """Yields ('text', line), (type, payload), and (None, None) when there is nothing to read."""
         buf, text = bytearray(), bytearray()
         while True:
-            buf += self.s.read(4096)
+            # return as soon as a byte is there, so that rx_time is close to when a 'T' frame arrived
+            d = self.s.read(1)
+            if d and self.s.in_waiting:
+                d += self.s.read(self.s.in_waiting)
+            if d:
+                self.rx_time = time.monotonic()
+            buf += d
             while buf:
                 i = buf.find(b"\xa5\x5a")
                 if i < 0:

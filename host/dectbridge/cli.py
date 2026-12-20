@@ -2,7 +2,7 @@
 """Starts the base station on the ESP (`fp ... host`) and runs the bridge until it ends or Ctrl-C."""
 import argparse, glob, os, threading, time
 
-from . import dialplan, hass, http_api, sip
+from . import clock, dialplan, hass, http_api, sip
 from .bridge import Bridge
 from .config import log
 from .link import Esp
@@ -24,8 +24,10 @@ def main():
     ap.add_argument("--minutes", type=float, default=30, help="how long the base station runs (up to 1440)")
     ap.add_argument("--carrier", type=int, default=0)
     ap.add_argument("--gain", type=int, default=8, help="TX gain step")
-    ap.add_argument("--ppb", type=int, default=int(os.environ.get("DECT_PPB", 0)),
-                    help="ESP crystal correction in ppb (default DECT_PPB, else 0; measure it with the console's xtal)")
+    ap.add_argument("--ppb", type=int, help="ESP crystal correction in ppb; default: measured against NTP (see "
+                    "clock.py), kept per board in state/xtal.json; without NTP: DECT_PPB, else 0")
+    ap.add_argument("--calibrate", action="store_true", help="measure the crystal against NTP (radio off), save, exit")
+    ap.add_argument("--no-clock-sync", action="store_true", help="do not measure the crystal against NTP")
     ap.add_argument("--open", action="store_true", help="registration open (new handsets, PIN 0000)")
     ap.add_argument("-v", "--verbose", action="store_true", help="print all ESP log lines")
     ap.add_argument("--ring", metavar="NUMBER|NAME", help="ring the handset 3 s after start")
@@ -38,7 +40,14 @@ def main():
     esp.console("")
     time.sleep(0.3)
     esp.s.reset_input_buffer()
-    esp.console(f"ppb {args.ppb}")
+    board, sync = clock.board_id(args.port), not args.no_clock_sync
+    if sync and clock.ntp_synced() is False:
+        log("clock: this PC's clock is not NTP-synchronised; not measuring the crystal")
+        sync = False
+    ppb = choose_ppb(esp, args, board, sync)
+    if args.calibrate:
+        return
+    esp.console(f"ppb {ppb}")
     time.sleep(0.3)
     esp.console(f"fp {args.carrier} {int(args.minutes * 60)} {args.gain} host" + (" open" if args.open else ""))
     log(f"base station on carrier {args.carrier} for {args.minutes:g} min; Ctrl-C stops it")
@@ -61,8 +70,9 @@ def main():
         threading.Timer(3, br.ring, (num, name)).start()
     if args.http:
         http_api.start(br, args.http, args.http_bind)
+    fit = clock.ClockFit() if sync else None
     try:
-        run(esp, br, args.verbose)
+        run(esp, br, args.verbose, fit=fit, ppb=ppb)
         if br.sip:
             br.sip.stop()
     except KeyboardInterrupt:
@@ -74,12 +84,58 @@ def main():
             run(esp, None, False, until=time.time() + 8)  # the ESP's end-of-run dump, to the log file
         except KeyboardInterrupt:
             pass
+    if fit:
+        keep_fit(board, fit, ppb)
 
 
-def run(esp, br, verbose, until=None):
-    """Reads the ESP until the base station has ended and its dump is over (or until)."""
+def choose_ppb(esp, args, board, sync):
+    """--ppb; else this board's value measured against NTP (measured now if there is none, or with --calibrate);
+    else DECT_PPB; else 0."""
+    if args.ppb is not None and not args.calibrate:
+        return args.ppb
+    fallback = int(os.environ.get("DECT_PPB", 0))
+    if not sync:
+        return fallback
+    stored = clock.load(board)
+    if stored and not args.calibrate:
+        log(f"clock: board {board}: {stored['ppb']:+d} ppb (measured against NTP {stored['when']})")
+        return stored["ppb"]
+    log(f"clock: measuring board {board}'s crystal against NTP (radio off, up to a minute)")
+    est = clock.calibrate(esp, say=log)
+    if not est or est[1] > 500:
+        log(f"clock: no good measurement; using {fallback:+d} ppb")
+        return fallback
+    clock.save(board, *est)
+    log(f"clock: {est[0]:+.0f} ppb ± {est[1]:.0f} over {est[2]:.0f} s, saved for this board")
+    return int(round(est[0]))
+
+
+def keep_fit(board, fit, ppb):
+    """After a run: a measurement over at least two minutes replaces the board's stored value."""
+    est = fit.estimate()
+    if not est or est[2] < 120 or est[1] > 100:
+        return
+    clock.save(board, *est)
+    log(f"clock: {est[0]:+.0f} ppb ± {est[1]:.0f} over this run ({est[2]:.0f} s), {est[0] - ppb:+.0f} from the "
+        "value it ran with; saved for the next start")
+
+def run(esp, br, verbose, until=None, fit=None, ppb=0):
+    """Reads the ESP until the base station has ended and its dump is over (or until). The 'T' frames go into fit,
+    which is reported every 5 minutes."""
     end_t, start_t, started = None, time.time(), until is not None
+    said = time.monotonic()
     for typ, payload in esp.frames():
+        if typ == b"T":
+            if fit and len(payload) == 12:
+                fit.add(esp.rx_time, int.from_bytes(payload[4:], "little"))
+                if time.monotonic() - said > 300:
+                    said = time.monotonic()
+                    est = fit.estimate()
+                    if est:
+                        drift = est[0] - ppb
+                        log(f"clock: crystal {est[0]:+.0f} ppb ± {est[1]:.0f} (running with {ppb:+d})",
+                            quiet=abs(drift) < 2000)
+            continue
         if not started and time.time() - start_t > 5:
             log("esp: no answer from the ESP for 5 s: is it stuck? (unplug it, or reset its USB port)")
             started = True

@@ -704,6 +704,7 @@ static bool host_link(uint32_t f)
 {
 	hl_poll(g_hl);
 	if (g_hl->quit) return false;
+	if (!(f & 1)) hl_time(g_hl, f); /* the host measures the crystal against NTP */
 	/* the bridge is gone (no data for 10 s): stop transmitting */
 	if (g_hl->n_rx != hl_rx_seen) hl_rx_seen = g_hl->n_rx, hl_rx_frame = f;
 	else if (f - hl_rx_frame > 1000) {

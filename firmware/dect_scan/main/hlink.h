@@ -3,6 +3,9 @@
  *   frame: A5 5A type len payload[len]
  *   ESP -> host  'U' 41: status (bit 0: B-field received, X-CRC good), 40 octets G.726 from the PP (one per TDMA frame
  *                        while a call is up: the host answers each with one 'D', which paces it)
+ *                'T' 12: time: u32 sequence (the TDMA frame number in fp), u64 esp_timer microseconds when it was
+ *                        sent, both little-endian; every 2nd frame in fp, and every 10 ms in the 'clock' command.
+ *                        The host fits them against its NTP-disciplined clock to measure the crystal (dectbridge/clock.py)
  *                'E' n:  event text: "call up", "call down", "keypad <digits>", "fp end", "paging", "ringing",
  *                        "ring failed", "released", "setup <hex>" (the PT's CC-SETUP), "nwk-rx <hex>" (a NWK
  *                        message the FT does not handle), "located" (location registration), "page response"
@@ -45,5 +48,6 @@ void hl_init(struct hlink *h);
 void hl_poll(struct hlink *h);                 /* take what the host sent, without waiting */
 bool hl_pop(struct hlink *h, uint8_t *out40);   /* next downlink frame; false if none */
 void hl_up(struct hlink *h, uint8_t status, const uint8_t *g726_40);
+void hl_time(struct hlink *h, uint32_t seq);   /* a 'T' frame, stamped now */
 void hl_event(struct hlink *h, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 #endif

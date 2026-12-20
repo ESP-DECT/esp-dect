@@ -8,6 +8,7 @@
 #include <esp_random.h>
 
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -15,6 +16,7 @@
 
 #include "beacon.h"
 #include "fp_mac.h"
+#include "hlink.h"
 #include "dect_phy.h"
 #include "dect_auth.h"
 #include <nvs_flash.h>
@@ -495,6 +497,36 @@ static void cmd_keys(void)
 	P("\n");
 }
 
+/* clock <seconds>: 'T' frames every 10 ms for the host to measure the crystal against NTP (dectbridge/clock.py).
+ * The radio stays off. Any host-link command ('C' "quit") ends it early. */
+static void cmd_clock(int seconds)
+{
+	if (seconds <= 0 || seconds > 3600) {
+		P("clock <seconds 1-3600>\n");
+		return;
+	}
+	struct hlink *h = calloc(1, sizeof(*h));
+	if (!h) {
+		P("clock: no memory\n");
+		return;
+	}
+	hl_init(h);
+	P("clock: %d s of time frames\n", seconds);
+	sdr_console_sync();
+	const int64_t t0 = esp_timer_get_time();
+	for (uint32_t i = 0; i < (uint32_t)seconds * 100u; i++) {
+		const int64_t at = t0 + (int64_t)i * 10000;
+		while (esp_timer_get_time() < at - 2500) vTaskDelay(1); /* to a tick (1 ms) before, then spin */
+		while (esp_timer_get_time() < at) {
+		}
+		hl_time(h, i);
+		hl_poll(h);
+		if (h->quit || h->cmd[0]) break;
+	}
+	free(h);
+	P("clock: done\n");
+}
+
 static void cmd_fp(char **w, int n)
 {
 	struct fp_cfg c = {.rfpi = OUR_RFPI, .carrier = atoi(w[1]), .seconds = atoi(w[2]),
@@ -531,6 +563,7 @@ static void run(char *line)
 	else if (!strcmp(w[0], "listen") && n >= 2) cmd_listen(atoi(w[1]), n > 2 ? atoi(w[2]) : 20);
 	else if (!strcmp(w[0], "raw") && n == 2) cmd_raw(atoi(w[1]));
 	else if (!strcmp(w[0], "xtal")) cmd_xtal();
+	else if (!strcmp(w[0], "clock") && n == 2) cmd_clock(atoi(w[1]));
 	else if (!strcmp(w[0], "rxbench")) cmd_rxbench();
 	else if (!strcmp(w[0], "rxbench32")) cmd_rxbench32();
 	else if (!strcmp(w[0], "authtest")) cmd_authtest();
@@ -550,7 +583,7 @@ static void run(char *line)
 		P("iq %d\n", g_iq);
 	} else if (!strcmp(w[0], "reset")) esp_restart();
 	else
-		P("commands: scan [captures] | listen <carrier> [captures] | raw <carrier> | dump <carrier> [n] | xtal |\n          beacon <carrier> <slot> <s> [txgain] [open] | fp <carrier> <s> [txgain] [open] (both TRANSMIT) | band eu|us |\n"
+		P("commands: scan [captures] | listen <carrier> [captures] | raw <carrier> | dump <carrier> [n] | xtal | clock <s> |\n          beacon <carrier> <slot> <s> [txgain] [open] | fp <carrier> <s> [txgain] [open] (both TRANSMIT) | band eu|us |\n"
 		  "          gain <n|-1> | ppb <n> | iq auto|normal|swapped | reset\n");
 }
 
