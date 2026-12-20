@@ -44,6 +44,7 @@ test, internet radio, Home Assistant Assist or a SIP account.
 | More than one handset at a time | ❌ |
 | Call list, phonebook transfer to the handset | ❌ |
 | US DECT 6.0 band (`band us`) | 🧪 never transmitted |
+| The ESP as a handset (`pt`; dialer and audio on a Cardputer ADV): calls one ESP base, but two ESPs only reach each other at about 50 cm | 🧪 hardly usable |
 
 Home Assistant and SIP are optional. Without them, calls without digits go to the echo test.
 
@@ -51,7 +52,8 @@ Home Assistant and SIP are optional. Without them, calls without digits go to th
 
 So far it has only been tested with one setup:
 
-- **ESP32-S3:** an M5Stamp S3, with its PCB antenna, on the native USB port.
+- **ESP32-S3:** an M5Stamp S3, with its PCB antenna, on the native USB port. An M5Stack Cardputer ADV works as
+  a base too.
 - **Handset:** a Gigaset A415 (GAP), EU band.
 - **PC:** Linux, ESP-IDF v6.1-dev.
 - **For debugging:** a HackRF One, receive only.
