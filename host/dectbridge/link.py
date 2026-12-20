@@ -96,5 +96,5 @@ class Esp:
                 line, _, rest = text.partition(b"\n")
                 text = bytearray(rest)
                 yield "text", line.decode(errors="replace").rstrip("\r")
-            if not buf and not text:
+            if not d or (not buf and not text):  # nothing came: let the caller run its timers
                 yield None, None

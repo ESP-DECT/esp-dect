@@ -118,6 +118,9 @@ def calibrate(esp, seconds=60, good_ppb=100, min_s=30, say=print):
     """Runs the firmware's `clock` command (radio off) until the fit is within good_ppb (at least min_s, at most
     seconds). Returns (ppb, err, span) or None."""
     fit = ClockFit()
+    esp.console("")  # end any half-typed line, so that the command is a line of its own
+    time.sleep(0.2)
+    esp.s.reset_input_buffer()
     esp.console(f"clock {seconds}")
     end, last_say, est = time.monotonic() + seconds + 5, time.monotonic(), None
     for typ, payload in esp.frames():
