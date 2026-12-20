@@ -3,6 +3,7 @@
 #ifndef RADIO_TX_H_
 #define RADIO_TX_H_
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #define RTX_FS      40e6f
@@ -14,6 +15,8 @@
 void rtx_init(int16_t *iq_scratch);
 /* Carrier for both directions: sets the LO (whole MHz + kHz) used by rtx_fire and returned for RX tuning. */
 uint32_t rtx_set_carrier(uint32_t carrier_khz);
+/* Packets made from now on carry the PP sync word (a handset) instead of the FP's. */
+void rtx_set_pp(bool pp);
 /* An FP P00 packet with A-field a into out (RTX_MAX words). Returns the sample count. */
 size_t rtx_make(const uint8_t a[8], uint32_t *out);
 /* An FP P32 packet: A-field a, B+X field b41 (see dect_bfield_make), into out (RTX_MAX32 words). */

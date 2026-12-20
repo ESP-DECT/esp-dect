@@ -29,6 +29,8 @@ typedef void (*dlc_event_cb)(void *ctx, const struct dlc_event *ev);
 
 struct dlc {
 	uint16_t lsig;
+	bool pt;                        /* PT side (dlc_init_pt): our commands C/R 0, our first I-frame carries NLF */
+	bool nlf_first;                 /* PT: the next I-frame is our first (NLF) */
 	/* CS receive */
 	int rx_num;                     /* number of the last accepted segment, -1: none yet */
 	uint8_t rx_fr[DLC_FRAME_MAX];
@@ -62,6 +64,8 @@ struct dlc {
 };
 
 void dlc_init(struct dlc *d, uint16_t lsig, dlc_event_cb cb, void *ctx);
+/* The PT side of a link: the link is ours to open, with our first I-frame (NLF set). */
+void dlc_init_pt(struct dlc *d, uint16_t lsig, dlc_event_cb cb, void *ctx);
 /* A CS segment from the PT: number = TA bit (Ct0 / Ct1), 5 octets. */
 void dlc_rx_segment(struct dlc *d, unsigned number, const uint8_t seg[DLC_SEG]);
 /* Next segment to send (an odd frame's Ct tail): returns false if nothing is queued. Marks it in flight. */

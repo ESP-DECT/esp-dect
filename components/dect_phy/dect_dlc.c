@@ -75,6 +75,14 @@ void dlc_init(struct dlc *d, uint16_t lsig, dlc_event_cb cb, void *ctx)
 	d->cb_ctx = ctx;
 }
 
+void dlc_init_pt(struct dlc *d, uint16_t lsig, dlc_event_cb cb, void *ctx)
+{
+	dlc_init(d, lsig, cb, ctx);
+	d->pt = true;
+	d->established = true;
+	d->nlf_first = true;
+}
+
 static void queue_frame(struct dlc *d, uint8_t addr, uint8_t ctrl, const uint8_t *info, unsigned li, bool more)
 {
 	if (d->txq_n == DLC_TXQ) return;
@@ -93,7 +101,8 @@ static void queue_frame(struct dlc *d, uint8_t addr, uint8_t ctrl, const uint8_t
 
 static void send_rr(struct dlc *d)
 {
-	const uint8_t addr = (uint8_t)((d->nlf_pending ? A_NLF : 0) | A_LLN(LLN_CLASS_A) | A_RES); /* response: C/R 0 */
+	/* response: C/R 0 from the FT, 1 from the PT */
+	const uint8_t addr = (uint8_t)((d->nlf_pending ? A_NLF : 0) | A_LLN(LLN_CLASS_A) | (d->pt ? A_CR : 0) | A_RES);
 	d->nlf_pending = false;
 	queue_frame(d, addr, (uint8_t)((d->vr & 7u) << 5 | 0x01), NULL, 0, false);
 }
@@ -106,7 +115,8 @@ static void try_send_i(struct dlc *d, bool retransmit)
 	const unsigned left = d->outq_len[d->outq_head] - d->out_off;
 	const unsigned li = left > I_MAX ? I_MAX : left;
 	const bool more = left > I_MAX;
-	const uint8_t addr = (uint8_t)(A_LLN(LLN_CLASS_A) | A_CR | A_RES); /* FT command: C/R 1 */
+	/* command: C/R 1 from the FT, 0 from the PT; the PT's first I-frame opens the link (NLF) */
+	const uint8_t addr = (uint8_t)((d->pt && d->nlf_first ? A_NLF : 0) | A_LLN(LLN_CLASS_A) | (d->pt ? 0 : A_CR) | A_RES);
 	const uint8_t ctrl = (uint8_t)((d->vr & 7u) << 5 | (d->vs & 7u) << 1);
 	queue_frame(d, addr, ctrl, msg + d->out_off, li, more);
 	d->out_cur = li;
@@ -122,6 +132,7 @@ static void ack_in(struct dlc *d, unsigned nr)
 	if (!d->i_outstanding || (nr & 1u) != ((d->vs + 1u) & 1u)) return;
 	d->i_outstanding = false;
 	d->vs ^= 1u;
+	d->nlf_first = false;
 	d->out_off += d->out_cur;
 	if (d->out_off >= d->outq_len[d->outq_head]) {
 		d->out_off = 0;
@@ -142,7 +153,7 @@ static void frame_in(struct dlc *d, const uint8_t *fr, unsigned flen)
 	if ((ctrl & 1u) == 0) {
 		/* I-frame */
 		const unsigned ns = (ctrl >> 1) & 7u;
-		if (addr & A_NLF) {
+		if ((addr & A_NLF) && !d->pt) {
 			/* the PT's first I-frame: instance the class A entity */
 			d->established = true;
 			d->nlf_pending = true;

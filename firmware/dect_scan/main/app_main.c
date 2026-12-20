@@ -16,6 +16,8 @@
 
 #include "beacon.h"
 #include "fp_mac.h"
+#include "pp_mac.h"
+#include <esp_mac.h>
 #include "hlink.h"
 #include "dect_phy.h"
 #include "dect_auth.h"
@@ -527,6 +529,154 @@ static void cmd_clock(int seconds)
 	P("clock: done\n");
 }
 
+/* pp <carrier> <seconds>: the handset's first step, receive only. Find a base's beacon, then predict its packet every
+ * frame, capture a short window around it, and follow its timing (phase and frame period). Prints once a second:
+ * packets seen, timing error, the base's frame period against our crystal and against true time (our ppb is
+ * the crystal's error, measured against NTP), carrier offset, and the latest A-field. */
+#define PP_PRE_US  80
+#define PP_WIN_US  560
+static void cmd_pp(int c, int seconds)
+{
+	const int rc = tune_carrier(c);
+	if ((rc != 0 && rc != -ERANGE) || seconds <= 0 || seconds > 3600) {
+		P("pp <carrier> <seconds 1-3600>\n");
+		return;
+	}
+	const double cps = (double)sdr_cycles_per_sec(), spc = cps / FS_HZ; /* cycles per sample */
+	const double nominal = cps / 100.0;                                 /* 10 ms in our cycles */
+	const double ppb = esp_sdr_get_freq_corr_ppb();
+	char buf[160];
+	struct esp_sdr_rx_span span;
+	struct dect_seg segs[2 * ESP_SDR_RX_SPAN_BANKS - 1];
+	uint64_t rfpi = 0, tref = 0;
+
+	/* acquire: gapless spans until a beacon with a good CRC */
+	P("pp: carrier %d, looking for a base (crystal %+.0f ppb)\n", c, ppb);
+	const uint64_t give_up = sdr_cycles64() + (uint64_t)(cps * 5);
+	while (!tref && sdr_cycles64() < give_up) {
+		int n, iq;
+		uint64_t t0;
+		if (capture(g_iq, &n, &t0, &iq) != 0) continue;
+		for (int i = 0; i < n && !tref; i++)
+			if (g_pkt[i].fp && g_pkt[i].a_crc_ok && (g_pkt[i].a[0] >> 5) == DECT_TA_NT) {
+				tref = t0 + (uint64_t)llround(g_pkt[i].pos * spc);
+				for (int k = 1; k <= 5; k++) rfpi = rfpi << 8 | g_pkt[i].a[k];
+			}
+		vTaskDelay(1);
+	}
+	if (!tref) {
+		P("pp: no base on carrier %d\n", c);
+		return;
+	}
+	P("pp: locked to RFPI %010llx\n", (unsigned long long)rfpi);
+
+	double period = nominal; /* the base's frame, in our cycles */
+	const uint32_t pre = (uint32_t)(PP_PRE_US * FS_HZ / 1e6), win = (uint32_t)(PP_WIN_US * FS_HZ / 1e6);
+	int hits = 0, frames = 0, lost = 0;
+	double err_sum = 0, err_max = 0, cfo_sum = 0;
+	const uint64_t end = sdr_cycles64() + (uint64_t)(cps * seconds);
+	uint64_t next_print = sdr_cycles64() + (uint64_t)cps;
+	char last_a[96] = "";
+	while (sdr_cycles64() < end) {
+		/* the next predicted packet at least 1 ms ahead */
+		const uint64_t now = sdr_cycles64();
+		int64_t k = (int64_t)ceil(((double)(now - tref) + cps * 1e-3 + pre * spc) / period);
+		if (k < 1) k = 1;
+		const uint64_t pred = tref + (uint64_t)llround(k * period);
+		frames++;
+		if (esp_sdr_rx_capture_span_at(ESP_SDR_RATE_16MSPS, win, pred - (uint64_t)llround(pre * spc), 20000, NULL,
+					       NULL, &span) == 0) {
+			for (unsigned i = 0; i < span.segs; i++) segs[i].words = span.seg[i].words, segs[i].count = span.seg[i].count;
+			struct dect_rx_cfg cfg = {.fs = FS_HZ, .if_hz = -1e3 * LO_OFS_KHZ * g_iq, .corr_min = 0.7f, .polarity = 0};
+			const int n = dect_rx_process(&cfg, segs, (int)span.segs, g_work, g_pkt, MAX_PKT);
+			for (int i = 0; i < n; i++) {
+				const struct dect_pkt *p = &g_pkt[i];
+				if (!p->fp || !p->a_crc_ok || fabsf(p->cfo_hz) > CFO_MAX_HZ) continue;
+				const uint64_t t = span.t0 + (uint64_t)llround(p->pos * spc);
+				const double e = (double)(int64_t)(t - pred); /* cycles */
+				/* phase to the packet, period a little towards what this frame says */
+				period += 0.05 * e / (double)k;
+				tref = t;
+				hits++;
+				err_sum += fabs(e);
+				if (fabs(e) > err_max) err_max = fabs(e);
+				cfo_sum += p->cfo_hz;
+				dect_afield_describe(p->a, last_a, sizeof last_a);
+				break;
+			}
+		}
+		if (sdr_cycles64() >= next_print) {
+			next_print += (uint64_t)cps;
+			const double us = 1e6 / cps;
+			const double per_ppm = (period / nominal - 1) * 1e6;
+			P("pp: %3d/%3d pkts, err %5.2f us mean %5.2f max, period %+7.2f ppm (base vs true %+6.2f ppm), cfo %+5.1f kHz, %s\n",
+			  hits, frames, hits ? err_sum / hits * us : 0, err_max * us, per_ppm, per_ppm - ppb * 1e-3,
+			  hits ? cfo_sum / hits / 1e3 : 0, last_a);
+			lost = hits ? 0 : lost + 1;
+			if (lost >= 3) {
+				P("pp: lost the base\n");
+				break;
+			}
+			hits = frames = 0;
+			err_sum = err_max = cfo_sum = 0;
+		}
+		(void)buf;
+		vTaskDelay(1);
+	}
+	P("pp: done\n");
+}
+
+/* pt <carrier> <seconds> [reg] [call=<number>] [s=<call seconds>] [pin=NNNN] [txgain=N]: be a handset (TRANSMITS).
+ * The subscription (UAK) is kept in NVS ("dect_pt"). */
+static void cmd_pt(char **w, int n)
+{
+	static struct pt_cfg c;
+	memset(&c, 0, sizeof c);
+	c.carrier = atoi(w[1]);
+	c.seconds = atoi(w[2]);
+	c.tx_gain = 8;
+	c.call_s = 20;
+	c.rfpi = OUR_RFPI; /* our own base by default; rfpi=0 for any */
+	strcpy(c.pin, "0000");
+	for (int i = 3; i < n; i++) {
+		if (!strcmp(w[i], "reg")) c.reg = true;
+		else if (!strncmp(w[i], "call=", 5) && strlen(w[i] + 5) < sizeof c.call) strcpy(c.call, w[i] + 5);
+		else if (!strncmp(w[i], "s=", 2)) c.call_s = atoi(w[i] + 2);
+		else if (!strncmp(w[i], "txgain=", 7)) c.tx_gain = atoi(w[i] + 7);
+		else if (!strncmp(w[i], "rfpi=", 5)) c.rfpi = strtoull(w[i] + 5, NULL, 16);
+		else if (!strncmp(w[i], "pin=", 4) && strlen(w[i] + 4) < sizeof c.pin) strcpy(c.pin, w[i] + 4);
+	}
+	c.carrier_khz = dect_carrier_khz(g_band, c.carrier);
+	if (!c.carrier_khz || c.seconds <= 0 || c.seconds > 600) {
+		P("pt <carrier> <seconds 1-600> [reg] [call=<number>] [s=<call seconds>] [pin=NNNN] [txgain=N]\n");
+		return;
+	}
+	/* IPUI type N from our MAC: PUT 0, EMC 0x1xxx, PSN */
+	uint8_t mac[6];
+	esp_read_mac(mac, ESP_MAC_WIFI_STA);
+	c.ipui[0] = 0x01;
+	memcpy(c.ipui + 1, mac + 2, 4);
+	nvs_handle_t h;
+	size_t l = sizeof c.uak;
+	if (nvs_up() == ESP_OK && nvs_open("dect_pt", NVS_READONLY, &h) == ESP_OK) {
+		c.have_uak = nvs_get_blob(h, "uak", c.uak, &l) == ESP_OK && l == 16;
+		nvs_close(h);
+	}
+	nvs_flash_deinit();
+	(void)tune_carrier(c.carrier);
+	const int rc = pt_run(&c, g_work, dect_rx_work_bytes(CAP_N));
+	if (rc) P("pt: failed %d\n", rc);
+	if (c.reg_ok && nvs_up() == ESP_OK && nvs_open("dect_pt", NVS_READWRITE, &h) == ESP_OK) {
+		nvs_set_blob(h, "uak", c.uak, 16);
+		nvs_set_u64(h, "rfpi", c.rfpi);
+		nvs_commit(h);
+		nvs_close(h);
+		nvs_flash_deinit();
+		P("pt: subscription saved (RFPI %010llx)\n", (unsigned long long)c.rfpi);
+	}
+	(void)tune_carrier(c.carrier);
+}
+
 static void cmd_fp(char **w, int n)
 {
 	struct fp_cfg c = {.rfpi = OUR_RFPI, .carrier = atoi(w[1]), .seconds = atoi(w[2]),
@@ -563,6 +713,8 @@ static void run(char *line)
 	else if (!strcmp(w[0], "listen") && n >= 2) cmd_listen(atoi(w[1]), n > 2 ? atoi(w[2]) : 20);
 	else if (!strcmp(w[0], "raw") && n == 2) cmd_raw(atoi(w[1]));
 	else if (!strcmp(w[0], "xtal")) cmd_xtal();
+	else if (!strcmp(w[0], "pt") && n >= 3) cmd_pt(w, n);
+	else if (!strcmp(w[0], "pp") && n == 3) cmd_pp(atoi(w[1]), atoi(w[2]));
 	else if (!strcmp(w[0], "clock") && n == 2) cmd_clock(atoi(w[1]));
 	else if (!strcmp(w[0], "rxbench")) cmd_rxbench();
 	else if (!strcmp(w[0], "rxbench32")) cmd_rxbench32();
@@ -583,7 +735,7 @@ static void run(char *line)
 		P("iq %d\n", g_iq);
 	} else if (!strcmp(w[0], "reset")) esp_restart();
 	else
-		P("commands: scan [captures] | listen <carrier> [captures] | raw <carrier> | dump <carrier> [n] | xtal | clock <s> |\n          beacon <carrier> <slot> <s> [txgain] [open] | fp <carrier> <s> [txgain] [open] (both TRANSMIT) | band eu|us |\n"
+		P("commands: scan [captures] | listen <carrier> [captures] | raw <carrier> | dump <carrier> [n] | xtal | clock <s> | pp <carrier> <s> | pt <carrier> <s> [reg] [call=N] (TRANSMITS) |\n          beacon <carrier> <slot> <s> [txgain] [open] | fp <carrier> <s> [txgain] [open] (both TRANSMIT) | band eu|us |\n"
 		  "          gain <n|-1> | ppb <n> | iq auto|normal|swapped | reset\n");
 }
 

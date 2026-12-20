@@ -15,6 +15,12 @@
 extern int32_t esp_sdr_fofs_khz;
 static int16_t *s_iq;
 static uint32_t s_mhz;
+static bool s_pp;
+
+void rtx_set_pp(bool pp)
+{
+	s_pp = pp;
+}
 
 void rtx_init(int16_t *iq_scratch)
 {
@@ -32,7 +38,7 @@ uint32_t rtx_set_carrier(uint32_t carrier_khz)
 size_t rtx_make(const uint8_t a[8], uint32_t *out)
 {
 	uint8_t bits[DECT_P32_BITS / 8 + 1];
-	const unsigned nb = dect_packet_build(bits, true, a, NULL);
+	const unsigned nb = dect_packet_build(bits, !s_pp, a, NULL);
 	(void)s_iq;
 	return dect_gfsk_mod_packed(bits, nb, RTX_FS, (float)DECT_DEVIATION_HZ, -1e3f * RTX_LO_OFS_KHZ, TX_AMP, TX_RAMP,
 				    out, RTX_MAX);
@@ -41,7 +47,7 @@ size_t rtx_make(const uint8_t a[8], uint32_t *out)
 size_t rtx_make32(const uint8_t a[8], const uint8_t *b41, uint32_t *out)
 {
 	uint8_t bits[DECT_P32_BITS / 8 + 1];
-	const unsigned nb = dect_packet_build(bits, true, a, b41);
+	const unsigned nb = dect_packet_build(bits, !s_pp, a, b41);
 	return dect_gfsk_mod_packed(bits, nb, RTX_FS, (float)DECT_DEVIATION_HZ, -1e3f * RTX_LO_OFS_KHZ, TX_AMP, TX_RAMP,
 				    out, RTX_MAX32);
 }
