@@ -9,6 +9,7 @@
 
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -17,6 +18,8 @@
 #include "beacon.h"
 #include "fp_mac.h"
 #include "pp_mac.h"
+#include "cardputer_ui.h"
+#include "cardputer_audio.h"
 #include <esp_mac.h>
 #include "hlink.h"
 #include "dect_phy.h"
@@ -628,6 +631,8 @@ static void cmd_pp(int c, int seconds)
 
 /* pt <carrier> <seconds> [reg] [call=<number>] [s=<call seconds>] [pin=NNNN] [txgain=N]: be a handset (TRANSMITS).
  * The subscription (UAK) is kept in NVS ("dect_pt"). */
+static int run_pt(struct pt_cfg *cp);
+
 static void cmd_pt(char **w, int n)
 {
 	static struct pt_cfg c;
@@ -644,13 +649,21 @@ static void cmd_pt(char **w, int n)
 		else if (!strncmp(w[i], "s=", 2)) c.call_s = atoi(w[i] + 2);
 		else if (!strncmp(w[i], "txgain=", 7)) c.tx_gain = atoi(w[i] + 7);
 		else if (!strncmp(w[i], "rfpi=", 5)) c.rfpi = strtoull(w[i] + 5, NULL, 16);
+		else if (!strcmp(w[i], "voice")) c.voice_down = au_down, c.voice_up = au_up;
 		else if (!strncmp(w[i], "pin=", 4) && strlen(w[i] + 4) < sizeof c.pin) strcpy(c.pin, w[i] + 4);
 	}
 	c.carrier_khz = dect_carrier_khz(g_band, c.carrier);
 	if (!c.carrier_khz || c.seconds <= 0 || c.seconds > 600) {
-		P("pt <carrier> <seconds 1-600> [reg] [call=<number>] [s=<call seconds>] [pin=NNNN] [txgain=N]\n");
+		P("pt <carrier> <seconds 1-600> [reg] [call=<number>] [s=<call seconds>] [pin=NNNN] [txgain=N] [voice]\n");
 		return;
 	}
+	run_pt(&c);
+}
+
+/* the subscription from NVS, the run, and a new subscription back to NVS; the carrier is kept when a base was found */
+static int run_pt(struct pt_cfg *cp)
+{
+#define c (*cp)
 	/* IPUI type N from our MAC: PUT 0, EMC 0x1xxx, PSN */
 	uint8_t mac[6];
 	esp_read_mac(mac, ESP_MAC_WIFI_STA);
@@ -664,17 +677,191 @@ static void cmd_pt(char **w, int n)
 	}
 	nvs_flash_deinit();
 	(void)tune_carrier(c.carrier);
+	if (c.voice_down && !au_start()) {
+		P("pt: no Cardputer audio, the test tone instead\n");
+		c.voice_down = NULL;
+		c.voice_up = NULL;
+	}
 	const int rc = pt_run(&c, g_work, dect_rx_work_bytes(CAP_N));
+	if (c.voice_down) {
+		au_stop();
+		unsigned pl, un, se;
+		int pk, rms;
+		au_stats(&pl, &un, &se, &pk, &rms);
+		P("pt: audio: %u frames played, %u underruns, %u mic frames, mic peak %d rms %d\n", pl, un, se, pk, rms);
+	}
 	if (rc) P("pt: failed %d\n", rc);
-	if (c.reg_ok && nvs_up() == ESP_OK && nvs_open("dect_pt", NVS_READWRITE, &h) == ESP_OK) {
-		nvs_set_blob(h, "uak", c.uak, 16);
-		nvs_set_u64(h, "rfpi", c.rfpi);
+	if ((c.reg_ok || rc == 0) && nvs_up() == ESP_OK && nvs_open("dect_pt", NVS_READWRITE, &h) == ESP_OK) {
+		if (c.reg_ok) {
+			nvs_set_blob(h, "uak", c.uak, 16);
+			nvs_set_u64(h, "rfpi", c.rfpi);
+			P("pt: subscription saved (RFPI %010llx)\n", (unsigned long long)c.rfpi);
+		}
+		if (rc == 0) nvs_set_i32(h, "carrier", c.carrier);
 		nvs_commit(h);
 		nvs_close(h);
 		nvs_flash_deinit();
-		P("pt: subscription saved (RFPI %010llx)\n", (unsigned long long)c.rfpi);
 	}
 	(void)tune_carrier(c.carrier);
+	return rc;
+#undef c
+}
+
+/* ---- the Cardputer's dialer: the console's idle loop runs it, so the serial console keeps working ---- */
+static struct {
+	bool tried, up;
+	char num[sizeof ((struct pt_cfg *)0)->call];
+	int carrier;
+	bool have_uak;
+	uint64_t rfpi;
+	int shown_state;
+	unsigned shown_s;
+} D;
+
+#define C_BG UI_RGB(0, 0, 0)
+#define C_HEAD UI_RGB(0, 60, 140)
+#define C_TXT UI_RGB(230, 230, 230)
+#define C_DIM UI_RGB(120, 120, 120)
+#define C_NUM UI_RGB(255, 255, 255)
+#define C_OK UI_RGB(80, 220, 120)
+#define C_BAD UI_RGB(255, 90, 70)
+
+static void d_status(const char *s, uint16_t color) { ui_text(84, 2, color, C_BG, s); }
+
+static void d_load(void)
+{
+	nvs_handle_t h;
+	uint8_t uak[16];
+	size_t l = sizeof uak;
+	D.carrier = 0;
+	D.have_uak = false;
+	D.rfpi = 0;
+	if (nvs_up() == ESP_OK && nvs_open("dect_pt", NVS_READONLY, &h) == ESP_OK) {
+		D.have_uak = nvs_get_blob(h, "uak", uak, &l) == ESP_OK && l == 16;
+		int32_t cr;
+		if (nvs_get_i32(h, "carrier", &cr) == ESP_OK) D.carrier = cr;
+		nvs_get_u64(h, "rfpi", &D.rfpi);
+		nvs_close(h);
+	}
+	nvs_flash_deinit();
+}
+
+static void d_info(void)
+{
+	char b[48];
+	if (D.have_uak) snprintf(b, sizeof b, "base %010llx  ch %d", (unsigned long long)D.rfpi, D.carrier);
+	else snprintf(b, sizeof b, "not registered  ch %d", D.carrier);
+	ui_text(20, 1, D.have_uak ? C_TXT : C_BAD, C_BG, b);
+}
+
+static void d_number(void)
+{
+	char b[sizeof D.num + 1];
+	const size_t n = strlen(D.num);
+	snprintf(b, sizeof b, "%s_", n > 11 ? D.num + n - 11 : D.num); /* the last 11 digits fit at scale 3 */
+	ui_text(44, 3, C_NUM, C_BG, b);
+}
+
+static void d_screen(void)
+{
+	ui_fill(0, UI_H, C_BG);
+	ui_text(0, 2, C_TXT, C_HEAD, "ESP-DECT handset");
+	d_info();
+	d_number();
+	d_status(D.have_uak ? "ready" : "press r to register", D.have_uak ? C_OK : C_DIM);
+	ui_text(112, 1, C_DIM, C_BG, "enter call  del erase  ` hang up");
+	ui_text(124, 1, C_DIM, C_BG, "r register  c carrier  f flip");
+}
+
+/* during a run: shows its state and asks to hang up on enter or ` */
+static bool d_ui(int st, bool bearer, unsigned call_s)
+{
+	const int k = ui_key();
+	if (st != D.shown_state || (st == PT_CALL && call_s != D.shown_s)) {
+		char b[24];
+		D.shown_state = st;
+		D.shown_s = call_s;
+		if (st == PT_CALL) {
+			snprintf(b, sizeof b, "in call %u:%02u", call_s / 60, call_s % 60);
+			d_status(b, C_OK);
+		} else if (st == PT_SETUP_SENT) {
+			d_status("calling...", C_TXT);
+		} else if (st == PT_REL_SENT || st == PT_DONE) {
+			d_status("hanging up", C_DIM);
+		} else if (st == PT_AR_SENT || st == PT_AUTH_SENT) {
+			d_status("registering...", C_TXT);
+		} else {
+			d_status(bearer ? "connecting..." : "waiting for base", C_TXT);
+		}
+	}
+	return k == '\n' || k == 27;
+}
+
+static void d_run(bool reg)
+{
+	static struct pt_cfg c;
+	memset(&c, 0, sizeof c);
+	c.carrier = D.carrier;
+	c.carrier_khz = dect_carrier_khz(g_band, c.carrier);
+	c.seconds = reg ? 40 : 600;
+	c.call_s = 600;
+	c.tx_gain = 12; /* two boards on a desk hear each other at 8 only barely */
+	c.rfpi = D.have_uak && D.rfpi ? D.rfpi : OUR_RFPI;
+	c.reg = reg;
+	strcpy(c.pin, "0000");
+	if (!reg) strcpy(c.call, D.num);
+	c.ui = d_ui;
+	c.voice_down = au_down;
+	c.voice_up = au_up;
+	D.shown_state = -1;
+	d_status("searching base...", C_TXT);
+	P("dialer: %s on carrier %d\n", reg ? "register" : c.call, c.carrier);
+	const int rc = run_pt(&c);
+	d_load();
+	d_info();
+	if (rc == -ENOENT) d_status("no base found", C_BAD);
+	else if (reg) d_status(c.reg_ok ? "registered" : "registration failed", c.reg_ok ? C_OK : C_BAD);
+	else if (c.max_state >= PT_CALL) d_status("call ended", C_TXT);
+	else if (c.max_state >= PT_LOCATED) d_status("call refused", C_BAD);
+	else d_status("base did not answer", C_BAD);
+	P("dect> ");
+}
+
+static void dialer_tick(void)
+{
+	if (!D.tried) {
+		D.tried = true;
+		D.up = ui_init();
+		if (!D.up) return;
+		d_load();
+		d_screen();
+		P("dialer: Cardputer screen and keyboard found\n");
+	}
+	if (!D.up) return;
+	const int k = ui_key();
+	if (!k) return;
+	const size_t n = strlen(D.num);
+	if ((k >= '0' && k <= '9') || k == '*' || k == '#') {
+		if (n + 1 < sizeof D.num) D.num[n] = (char)k, D.num[n + 1] = 0;
+		d_number();
+	} else if (k == '\b') {
+		if (n) D.num[n - 1] = 0;
+		d_number();
+	} else if (k == 27) {
+		D.num[0] = 0;
+		d_number();
+	} else if (k == 'c') {
+		D.carrier = (D.carrier + 1) % 10;
+		d_info();
+	} else if (k == 'f') {
+		ui_flip();
+		d_screen();
+	} else if (k == 'r') {
+		d_run(true);
+	} else if (k == '\n' && n) {
+		if (!D.have_uak) d_status("register first (r)", C_BAD);
+		else d_run(false);
+	}
 }
 
 static void cmd_fp(char **w, int n)
@@ -715,6 +902,11 @@ static void run(char *line)
 	else if (!strcmp(w[0], "xtal")) cmd_xtal();
 	else if (!strcmp(w[0], "pt") && n >= 3) cmd_pt(w, n);
 	else if (!strcmp(w[0], "pp") && n == 3) cmd_pp(atoi(w[1]), atoi(w[2]));
+	else if (!strcmp(w[0], "ui")) {
+		if (n == 2 && !strcmp(w[1], "flip")) ui_flip(), d_screen();
+		P("ui: %s, carrier %d, %s\n", D.up ? "Cardputer screen and keyboard" : D.tried ? "no Cardputer keyboard" : "not started",
+		  D.carrier, D.have_uak ? "registered" : "not registered");
+	}
 	else if (!strcmp(w[0], "clock") && n == 2) cmd_clock(atoi(w[1]));
 	else if (!strcmp(w[0], "rxbench")) cmd_rxbench();
 	else if (!strcmp(w[0], "rxbench32")) cmd_rxbench32();
@@ -735,7 +927,7 @@ static void run(char *line)
 		P("iq %d\n", g_iq);
 	} else if (!strcmp(w[0], "reset")) esp_restart();
 	else
-		P("commands: scan [captures] | listen <carrier> [captures] | raw <carrier> | dump <carrier> [n] | xtal | clock <s> | pp <carrier> <s> | pt <carrier> <s> [reg] [call=N] (TRANSMITS) |\n          beacon <carrier> <slot> <s> [txgain] [open] | fp <carrier> <s> [txgain] [open] (both TRANSMIT) | band eu|us |\n"
+		P("commands: scan [captures] | listen <carrier> [captures] | raw <carrier> | dump <carrier> [n] | xtal | clock <s> | pp <carrier> <s> | pt <carrier> <s> [reg] [call=N] (TRANSMITS) | ui [flip] |\n          beacon <carrier> <slot> <s> [txgain] [open] | fp <carrier> <s> [txgain] [open] (both TRANSMIT) | band eu|us |\n"
 		  "          gain <n|-1> | ppb <n> | iq auto|normal|swapped | reset\n");
 }
 
@@ -748,6 +940,7 @@ static void shell(void)
 	for (;;) {
 		const int ch = sdr_console_getc();
 		if (ch < 0) {
+			dialer_tick();
 			vTaskDelay(pdMS_TO_TICKS(10));
 			continue;
 		}
@@ -774,6 +967,7 @@ static void main_task(void *arg)
 {
 	(void)arg;
 	P("\ndect_scan (rx scanner + beacon tx)\n");
+	P("heap: largest %u free %u, work needs %u\n", (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT), (unsigned)dect_rx_work_bytes(CAP_N));
 	g_work = malloc(dect_rx_work_bytes(CAP_N));
 	int rc = g_work ? 0 : -ENOMEM;
 	if (rc == 0) rc = esp_sdr_init();

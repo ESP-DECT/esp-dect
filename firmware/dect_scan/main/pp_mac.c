@@ -118,7 +118,8 @@ static int rx_slot(uint32_t f, int k, bool full, uint64_t *t0)
 	if (esp_sdr_rx_capture_at(ESP_SDR_RATE_16MSPS, full ? WIN_B : WIN_A, &b, at, 1000, t0) != 0) return -1;
 	struct dect_seg sg = {b.words, (uint32_t)b.count};
 	struct dect_rx_cfg cfg = {.fs = FS, .if_hz = -1e3 * RTX_LO_OFS_KHZ, .corr_min = 0.7f, .polarity = 1,
-				  .search_lo = 0, .search_hi = 2 * PRE_US * 16};
+				  .search_lo = 0, .search_hi = 2 * PRE_US * 16,
+				  .decim = full ? 4 : 0 /* the base is strong: half the work, so the B-field fits before our slot */};
 	return dect_rx_process(&cfg, &sg, 1, rxwork, pk, 4);
 }
 
@@ -159,8 +160,6 @@ static struct dlc *g_dlcp;
 #define g_dlc (*g_dlcp)
 static struct pt_cfg *g_c;
 
-enum pt_state { PT_NONE, PT_AR_SENT, PT_AUTH_SENT, PT_REGISTERED, PT_LOC_SENT, PT_LOCATED, PT_SETUP_SENT, PT_CALL,
-		PT_REL_SENT, PT_DONE };
 static struct {
 	enum pt_state st;
 	uint8_t rand_p[8], ks2[16];
@@ -479,7 +478,9 @@ static void make_bearer(uint32_t f)
 	a[0] = dect_ahdr_build(&h);
 	dect_atail_set(a, tail);
 	dect_afield_seal(a);
-	if (N.audio) {
+	if (N.audio && g_c->voice_up && g_c->voice_up(u)) {
+		/* the mic */
+	} else if (N.audio) {
 		for (int i = 0; i < 40; i++) {
 			u[i] = tone_g726[N.tone_pos++];
 			if (N.tone_pos >= TONE_G726_LEN) N.tone_pos = 0;
@@ -666,9 +667,10 @@ int pt_run(struct pt_cfg *c, void *scratch, size_t scratch_len)
 		} else {
 			/* bearer: the base's packet in FP slot PP_SLOT - 12, then ours */
 			uint64_t t0;
-			/* the A-field only, also in a call: decoding the whole slot (~3.5 ms) leaves no time to make and send
-			 * ours 12 slots later (the base then loses us after 50 frames) */
-			const int np = rx_slot(f, PP_SLOT - 12, false, &t0);
+			/* the whole slot in a call (with voice), decoded at a quarter of the rate: at the half rate (~3.5 ms) it
+			 * left no time to make and send ours 12 slots later */
+			const bool voice = N.audio && g_c->voice_down;
+			const int np = rx_slot(f, PP_SLOT - 12, voice, &t0);
 			const struct dect_pkt *p = np > 0 ? fp_pkt(np) : NULL;
 			bool good = false;
 			if (p) {
@@ -690,7 +692,16 @@ int pt_run(struct pt_cfg *c, void *scratch, size_t scratch_len)
 						plog("mac: the base released the bearer");
 						B.up = false;
 					}
-					if (N.audio) N.n_b_ok++; /* frames of the call with the base's packet (its B-field is not decoded) */
+					if (voice && p->has_b && dect_xcrc_ok(p->b)) {
+						uint8_t bb[41];
+						memcpy(bb, p->b, sizeof bb);
+						dect_scramble(bb, f);
+						g_c->voice_down(bb);
+						N.n_b_ok++;
+					} else if (N.audio) {
+						N.n_b_bad += voice;
+						N.n_b_ok += !voice; /* no voice: frames of the call with the base's packet */
+					}
 				}
 			} else if (B.seg_sent) {
 				dlc_tx_result(&g_dlc, false);
@@ -726,6 +737,15 @@ int pt_run(struct pt_cfg *c, void *scratch, size_t scratch_len)
 			  (unsigned long)N.n_rx, (unsigned long)N.n_tx);
 			T.hits = 0;
 			T.err_abs = 0;
+		}
+		if ((int)N.st > c->max_state) c->max_state = (int)N.st;
+		if (c->ui && c->ui((int)N.st, B.up, N.st == PT_CALL ? (f - (N.call_until - (uint32_t)c->call_s * 100u)) / 100u : 0)) {
+			if (N.st == PT_SETUP_SENT || N.st == PT_CALL) {
+				if (B.up && B.confirmed) pt_release();
+				else N.st = PT_DONE;
+			} else if (N.st != PT_REL_SENT) {
+				N.st = PT_DONE;
+			}
 		}
 		if (N.st == PT_DONE && !B.up) break;
 		vTaskDelay(1);

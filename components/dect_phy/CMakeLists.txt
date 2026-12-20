@@ -1,5 +1,5 @@
 # dect_phy: DECT GFSK modem, packet finder, R-CRC and A-field helpers (plain C, also built on the PC: host/).
-idf_component_register(SRCS "dect_mac.c" "dect_gfsk.c" "dect_rx.c" "dect_dlc.c" "dect_nwk.c" "dect_auth.c"
+idf_component_register(SRCS "dect_mac.c" "dect_gfsk.c" "dect_rx.c" "dect_dlc.c" "dect_nwk.c" "dect_auth.c" "g726.c"
                        INCLUDE_DIRS "include")
 target_compile_options(${COMPONENT_LIB} PRIVATE -O2 -ffast-math)
 # hot loops in IRAM on the ESP (no flash cache misses); plain functions on the PC

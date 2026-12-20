@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""G.726 32 kbit/s (host/g726.c, bit-exact with the ESP's) and tones."""
+"""G.726 32 kbit/s (components/dect_phy/g726.c, bit-exact with the ESP's) and tones."""
 import ctypes, os, subprocess
 
 import numpy as np
@@ -9,7 +9,7 @@ from .config import HOST
 
 def _lib():
     so = os.path.join(HOST, "libg726.so")
-    if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(os.path.join(HOST, "g726.c")):
+    if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(os.path.join(HOST, "..", "components", "dect_phy", "g726.c")):
         subprocess.check_call(["make", "-s", "-C", HOST, "libg726.so"])
     lib = ctypes.CDLL(so)
     lib.g726_state_size.restype = ctypes.c_uint
