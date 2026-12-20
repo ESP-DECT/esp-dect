@@ -1,0 +1,26 @@
+{
+  "_comment": "Examples; copy what you want into state/dialplan.json. Entries using Home Assistant (assist, entities, service, and the spoken prompts of menu/say) need HASS_URL and HASS_TOKEN.",
+  "4": {
+    "type": "menu",
+    "prompt": "Main menu. 1: lights. 2: switches. 3: radio. 4: talk to Home Assistant. Star goes back, 0 repeats.",
+    "options": {
+      "1": {"type": "entities", "domain": "light", "name": "Lights"},
+      "2": {"type": "entities", "domain": "switch", "name": "Switches"},
+      "3": {"type": "stream", "name": "Radio", "url": "https://radio.example.org/live.m3u"},
+      "4": {"type": "assist"}
+    }
+  },
+  "5": {"type": "service", "service": "light.toggle", "data": {"entity_id": "light.kitchen"}, "say": "Kitchen light toggled."},
+  "6": {"type": "say", "text": "Hello from the base station."},
+  "666": {"type": "stream", "name": "Radio", "url": "https://radio.example.org/live.m3u"},
+  "service": {
+    "type": "screen",
+    "title": "esp-dect",
+    "items": {
+      "1": {"label": "Lights", "type": "entities", "domain": "light", "labels": {"light.kitchen": "Kitchen"}},
+      "2": {"label": "Switches", "type": "entities", "domain": "switch"},
+      "3": {"label": "Radio", "type": "stream", "name": "Radio", "url": "https://radio.example.org/live.m3u"},
+      "4": {"label": "Assist", "type": "assist"}
+    }
+  }
+}

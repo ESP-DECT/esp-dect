@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Starts the base station on the ESP (`fp ... host`) and runs the bridge until it ends or Ctrl-C."""
+import argparse, glob, os, threading, time
+
+from . import dialplan, hass, http_api, sip
+from .bridge import Bridge
+from .config import log
+from .link import Esp
+
+USAGE = """Voice bridge for the ESP32-S3 DECT base: the handset's calls go by number to the dial plan.
+
+Dial plan: host/dialplan.json, and state/dialplan.json for your own numbers (same format, wins); pressing call
+without dialling is "", the base station menu is "service". Numbers the plan does not have
+are called through the SIP account (state/sip.env, see sip.py); without one they get a busy tone.
+""" + dialplan.__doc__.split("\n", 2)[2] + "\nHome Assistant s" + hass.__doc__.split("\nS", 1)[1] + \
+    "\nIn the environment or in state/hass.env."
+
+KEEP = ("fp: done", "fp: host link", "fp: PP B-fields", "fp: RFPI")  # ESP lines also shown on the terminal
+
+
+def main():
+    ap = argparse.ArgumentParser(description=USAGE, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", default=(glob.glob("/dev/serial/by-id/*Espressif*") or ["/dev/ttyACM0"])[0])
+    ap.add_argument("--minutes", type=float, default=30, help="how long the base station runs (up to 1440)")
+    ap.add_argument("--carrier", type=int, default=0)
+    ap.add_argument("--gain", type=int, default=8, help="TX gain step")
+    ap.add_argument("--ppb", type=int, default=int(os.environ.get("DECT_PPB", 0)),
+                    help="ESP crystal correction in ppb (default DECT_PPB, else 0; measure it with the console's xtal)")
+    ap.add_argument("--open", action="store_true", help="registration open (new handsets, PIN 0000)")
+    ap.add_argument("-v", "--verbose", action="store_true", help="print all ESP log lines")
+    ap.add_argument("--ring", metavar="NUMBER|NAME", help="ring the handset 3 s after start")
+    ap.add_argument("--http", type=int, metavar="PORT", help="HTTP control on this port (see http_api.py)")
+    ap.add_argument("--http-bind", default="127.0.0.1", metavar="ADDR", help="0.0.0.0 for other machines (set BRIDGE_TOKEN)")
+    ap.add_argument("--no-sip", action="store_true", help="do not register the SIP account (state/sip.env)")
+    args = ap.parse_args()
+
+    esp = Esp(args.port)
+    esp.console("")
+    time.sleep(0.3)
+    esp.s.reset_input_buffer()
+    esp.console(f"ppb {args.ppb}")
+    time.sleep(0.3)
+    esp.console(f"fp {args.carrier} {int(args.minutes * 60)} {args.gain} host" + (" open" if args.open else ""))
+    log(f"base station on carrier {args.carrier} for {args.minutes:g} min; Ctrl-C stops it")
+    br = Bridge(esp)
+    if sip.configured() and not args.no_sip:
+        try:
+            br.sip = sip.SipUA(br.incoming_sip, br.sip_registered)
+            log(f"sip: account {br.sip.user} at {br.sip.server} ({'IPv6' if br.sip.family == sip.socket.AF_INET6 else 'IPv4'})")
+        except OSError as e:
+            log("sip: cannot start:", e)
+
+    def pinger():  # the ESP stops the base station 10 s after the host goes quiet
+        while True:
+            esp.cmd("ping")
+            time.sleep(1)
+
+    threading.Thread(target=pinger, daemon=True).start()
+    if args.ring:
+        num, _, name = args.ring.partition("|")
+        threading.Timer(3, br.ring, (num, name)).start()
+    if args.http:
+        http_api.start(br, args.http, args.http_bind)
+    try:
+        run(esp, br, args.verbose)
+        if br.sip:
+            br.sip.stop()
+    except KeyboardInterrupt:
+        if br.sip:
+            br.sip.stop()
+        log("stopping the base station")
+        esp.cmd("quit")
+        try:
+            run(esp, None, False, until=time.time() + 8)  # the ESP's end-of-run dump, to the log file
+        except KeyboardInterrupt:
+            pass
+
+
+def run(esp, br, verbose, until=None):
+    """Reads the ESP until the base station has ended and its dump is over (or until)."""
+    end_t, start_t, started = None, time.time(), until is not None
+    for typ, payload in esp.frames():
+        if not started and time.time() - start_t > 5:
+            log("esp: no answer from the ESP for 5 s: is it stuck? (unplug it, or reset its USB port)")
+            started = True
+        if (until and time.time() > until) or (end_t and time.time() - end_t > 3):
+            return
+        if typ is None:
+            if br:
+                br.tick()
+        elif typ == "text":
+            log("esp" + (": " if payload.startswith(KEEP) else "| ") + payload, quiet=not payload.startswith(KEEP))
+            if verbose and not payload.startswith(KEEP):
+                print("esp|", payload)
+            started = started or "fp: RFPI" in payload
+            if payload.startswith("fp: done"):
+                end_t = end_t or time.time()
+            if (end_t or until) and payload.rstrip().endswith("dect>"):
+                return
+        elif br and typ == b"U":
+            br.audio(payload)
+        elif br and typ == b"E":
+            ev = payload.decode(errors="replace")
+            if ev == "fp end":
+                log("esp: base station stopped")
+                end_t = time.time()
+            br.event(ev)

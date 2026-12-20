@@ -1,0 +1,9 @@
+host/test_phy
+firmware/*/build/
+firmware/*/sdkconfig
+firmware/*/sdkconfig.old
+ref/
+host/dect_file
+state/
+host/libg726.so
+__pycache__/

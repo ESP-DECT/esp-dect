@@ -1,0 +1,17 @@
+{
+  "_comment": "number -> service, see host/dectbridge/dialplan.py. \"\" is a call without digits, \"service\" the handset's base station menu. Your own numbers go in state/dialplan.json (same format, not in git); host/dialplan.example.json has more entry types.",
+  "": {"type": "assist"},
+  "0": {"type": "assist"},
+  "1": {"type": "echo"},
+  "2": {"type": "tone"},
+  "service": {
+    "type": "screen",
+    "gigaset": false,
+    "title": "esp-dect",
+    "items": {
+      "1": {"label": "Echo", "type": "echo"},
+      "2": {"label": "Tone", "type": "tone"},
+      "3": {"label": "Assist", "type": "assist"}
+    }
+  }
+}
