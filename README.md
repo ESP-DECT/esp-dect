@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="A cordless phone whose screen reads esp-dect" width="90">
+  <img src="docs/logo.svg" alt="A cordless phone whose screen reads ESP-DECT" width="90">
 </p>
 
-<h1 align="center">esp-dect</h1>
+<h1 align="center">ESP-DECT: a DECT base station on a $5 ESP32-S3</h1>
 
-<p align="center">A DECT base station on an ESP32-S3: its Wi-Fi radio as an SDR, no DECT chip</p>
+<p align="center"><b>No DECT chip. No extra radio. A real cordless phone, real calls.</b></p>
 
-The ESP32-S3's Wi-Fi radio is driven as a software defined radio and retuned to the DECT band. An ordinary GAP handset (a cordless phone) registers to it and makes
-calls, and a bridge on a PC routes those calls to an echo test, internet radio, Home Assistant Assist or a SIP
-account.
+The ESP32-S3's Wi-Fi radio is driven as a software defined radio and retuned to the DECT band. An ordinary GAP
+handset (a cordless phone) registers to it and makes calls, and a bridge on a PC routes those calls to an echo
+test, internet radio, Home Assistant Assist or a SIP account.
 
 > [!NOTE]
 > **Built with LLMs.** Most of the code and documentation here was written by LLM coding agents (Claude Code and
