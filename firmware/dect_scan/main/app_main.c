@@ -41,6 +41,7 @@ extern int32_t esp_sdr_fofs_khz;  /* esp_sdr_priv.h: kHz on top of the whole-MHz
 
 static enum dect_band g_band = DECT_BAND_EU;
 static int g_iq = 1;              /* +1 normal (carrier at -2 MHz; measured on the S3), -1 swapped, 0 try both */
+#define PT_RX_GAIN 78
 static int g_gain = 60;           /* 40 (NoModem's LTE value) is too deaf for DECT; 70+ overloads */
 static void *g_work;
 static struct dect_pkt g_pkt[MAX_PKT];
@@ -682,7 +683,11 @@ static int run_pt(struct pt_cfg *cp)
 		c.voice_down = NULL;
 		c.voice_up = NULL;
 	}
+	/* the handset hears a weak ESP base: at the base's gain (60) its signal sits in the ADC's lowest bits.
+	 * 78 decoded 2-3x the beacons in a sweep at 10 cm (82, the maximum, no better) */
+	esp_sdr_rx_set_gain(PT_RX_GAIN);
 	const int rc = pt_run(&c, g_work, dect_rx_work_bytes(CAP_N));
+	esp_sdr_rx_set_gain(g_gain);
 	if (c.voice_down) {
 		au_stop();
 		unsigned pl, un, se;
