@@ -21,15 +21,23 @@ from .config import STATE
 PATH = os.path.join(STATE, "xtal.json")  # per board: {"<usb serial>": {"ppb", "err", "seconds", "when"}}
 
 
+MAX_PPB = 200_000  # 200 ppm: far beyond any crystal; a fit outside it is garbage
+
 class ClockFit:
     """Pairs (host seconds, ESP microseconds) in; the crystal error in ppb out."""
 
     def __init__(self):
         self.bins = {}  # ESP second -> (host - esp, esp seconds) of the soonest arrival
+        self.d0 = None
 
     def add(self, host_s, esp_us):
         e = esp_us * 1e-6
         d = host_s - e
+        # a frame garbled on the line (another program reading the port) is seconds or years off: not a clock
+        if self.d0 is None:
+            self.d0 = d
+        elif abs(d - self.d0) > 1.0:
+            return
         k = int(e)
         if k not in self.bins or d < self.bins[k][0]:
             self.bins[k] = (d, e)
@@ -54,6 +62,8 @@ class ClockFit:
             fit = _line([e for _, e in kept], [d for d, _ in kept])
         a, b, se = fit
         # host = esp * (1 + b) + a; a crystal fast by x makes the ESP's seconds short: b = -x
+        if abs(b) > MAX_PPB * 1e-9:
+            return None  # no crystal is that far off: bad data
         return -b * 1e9, se * 1e9, kept[-1][1] - kept[0][1]
 
 
@@ -95,7 +105,8 @@ def board_id(port):
 def load(board):
     """The stored value for this board: dict with ppb, err, seconds, when; or None."""
     try:
-        return json.load(open(PATH)).get(board)
+        v = json.load(open(PATH)).get(board)
+        return v if v and abs(v.get("ppb", 0)) <= MAX_PPB else None
     except (OSError, ValueError):
         return None
 

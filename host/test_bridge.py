@@ -498,6 +498,16 @@ class ClockTest(unittest.TestCase):
                 delay += 0.05  # a busy host now and then
             yield 1000.0 + true_s + delay, esp_us
 
+    def test_garbled_frames_ignored(self):
+        f = clock.ClockFit()
+        for i in range(3000):
+            t = i * 0.01
+            f.add(1000.0 + t, int(t * (1 + 10e-6) * 1e6))  # a crystal 10 ppm fast
+            if i % 100 == 50:
+                f.add(1000.0 + t, 11889503016257 * 10**6)  # a garbled 'T' frame
+        ppb, err, span = f.estimate()
+        self.assertAlmostEqual(ppb, 10000, delta=200)
+
     def test_one_minute(self):
         fit = clock.ClockFit()
         for host_s, esp_us in self.frames(60, 3932):
