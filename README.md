@@ -4,16 +4,16 @@
 
 <h1 align="center">ESP-DECT: a DECT base station on a $5 ESP32-S3</h1>
 
-<p align="center"><b>No DECT chip. No extra radio. A real cordless phone, real calls.</b></p>
+<p align="center"><b>Abusing the 2.4Ghz radio of an ESP to act as a DECT base station for a real phone to do calls.</b></p>
 
-The ESP32-S3's Wi-Fi radio is driven as a software defined radio and retuned to the DECT band. An ordinary GAP
-handset (a cordless phone) registers to it and makes calls, and a bridge on a PC routes those calls to an echo
-test, internet radio, Home Assistant Assist or a SIP account.
+Thanks to the recent developments, we can use the ESP32-S3's radio as an SDR on the DECT band. An ordinary DECT handset with GAP support can register to it and make calls. As this disables WiFi functionality on the ESP, a bridge on the PC routes those calls to virtual receptionists, web radio, Home Assistant assist or even allows for SIP calls.
+
+> [!CAUTION]
+> With 40C3 (CCC Congress) coming up, you might consider playing around with the bridge there. Please do not, as any additional base station interferes with their existing Eventphone infrastructure.
 
 > [!NOTE]
-> **Built with LLMs.** Most of the code and documentation here was written by LLM coding agents (Claude Code and
-> OpenAI Codex) under human direction, and then tested on the hardware listed below. Expect rough edges, and read
-> the code before you rely on it, especially before you transmit.
+> **Vibe Coded** Pretty much all of this was written by Claude and Codex with the only human contributions of testing and coming up with more stupid ideas.
+> Expect bad code, rough edges and read everything before you run it
 
 > [!WARNING]
 > **This radio is not type-approved for DECT.** It is an experiment, and it transmits in a licensed band. See the
@@ -21,7 +21,7 @@ test, internet radio, Home Assistant Assist or a SIP account.
 
 ## Status
 
-✅ confirmed on the tested hardware · 🧪 implemented, partly tested or untested · ❌ not yet
+✅ somewhat working - 🧪 experimental, probably broken - ❌ not yet
 
 | Feature | Status |
 |---|---|
@@ -41,6 +41,7 @@ test, internet radio, Home Assistant Assist or a SIP account.
 | SIP: registration, outgoing calls from the handset with audio both ways | ✅ |
 | SIP: incoming calls ring and connect, but audio doesn't work yet with every caller | 🧪 |
 | Gigaset extensions: standby text, clock, vendor display (see [`docs/gigaset.md`](docs/gigaset.md)) | 🧪 A415 only |
+| DECT Encryption | ❌ |
 | More than one handset at a time | ❌ |
 | Call list, phonebook transfer to the handset | ❌ |
 | US DECT 6.0 band (`band us`) | 🧪 never transmitted |
@@ -53,7 +54,7 @@ Home Assistant and SIP are optional. Without them, calls without digits go to th
 So far it has only been tested with one setup:
 
 - **ESP32-S3:** an M5Stamp S3, with its PCB antenna, on the native USB port. An M5Stack Cardputer ADV works as
-  a base too.
+  a base too (same board).
 - **Handset:** a Gigaset A415 (GAP), EU band.
 - **PC:** Linux, ESP-IDF v6.1-dev.
 - **For debugging:** a HackRF One, receive only.
@@ -82,7 +83,7 @@ The original ESP32 and the ESP32-C series have different radios and are not supp
 ### 1. Build and flash
 
 ```sh
-git clone https://github.com/gianklug/esp-dect && cd esp-dect
+git clone https://github.com/ESP-DECT/esp-dect && cd esp-dect
 pip install numpy pyserial
 make -C host test                          # the stack and bridge tests, on the PC
 
