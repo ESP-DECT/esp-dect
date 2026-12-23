@@ -48,8 +48,7 @@ static struct gatelog glog[GLOG_MAX];
 static int nglog;
 
 #define RX_FIRST   18               /* lower PP slots: the reply would be due before we finish decoding */
-#define RX_LAST    21               /* PP slots listened to for access requests (one span, <= 2.88 ms); ends early
-				     * enough to set up the next frame's reverse span */
+#define RX_LAST    23               /* PP slots listened to for access requests (one span, <= 2.88 ms) */
 /* The PP also sends access requests in slots 0-4 (the "reverse" half: it then expects our reply 12 slots later,
  * in the same frame). Odd idle frames listen to slots RV_FIRST..RV_LAST before the beacon; slots 0-1 would need
  * the reply before we can build it. */
@@ -97,11 +96,18 @@ static void wait_until(uint64_t t, uint32_t lead_us)
 	}
 }
 
+/* Pt zero-length page (EN 300 175-3 7.2.4.1.3/7.2.4.3): header 0000, 20 LSBs of the RFPI, information type, data */
+static uint64_t pt_zero_page(uint64_t rfpi, unsigned type, unsigned data)
+{
+	return ((rfpi & 0xfffff) << 16) | ((uint64_t)(type & 15) << 12) | (data & 0xfff);
+}
+
 static uint64_t qt_tail(const struct fp_cfg *c, uint32_t m)
 {
 	switch (m % 6) {
 	case 1:
 		return dect_qt_fpcaps_build(0x85110, DECT_HLC_ADPCM | DECT_HLC_GAP | DECT_HLC_AUTH | DECT_HLC_LOCREG |
+							 DECT_HLC_CLMS | DECT_HLC_COMS |
 							 (c->open ? DECT_HLC_ACCESS_RIGHTS : 0));
 	case 3:
 		return 0x4000000000ull;
@@ -837,7 +843,19 @@ int fp_run(struct fp_cfg *c, void *scratch, size_t scratch_len)
 				txslot = BEACON_SLOT;
 				if (fn == 8) w = w_qt, wn = n_qt, sent = 'Q';
 				else if (fn == 0 && g_hl && g_hl->ring_on) w = w_mt, wn = n_pt, sent = 'P';
-				else w = w_nt, wn = n_nt, sent = 'N';
+				else if (fn == 2 || fn == 4 || fn == 12) {
+					/* Pt zero-length pages: RFP status, blind-slot mask and the dummy bearer position;
+					 * some handsets wait for these before sending an access request. The mask bits of the
+					 * pairs we listen on (6..9 = slots 18..21) are 0: one handset took a 1 bit as blind
+					 * (it sent its access requests in pairs 11 and 1 while the mask had 6..9 set) */
+					const unsigned mask = ~((1u << (11 - 6)) | (1u << (11 - 7)) | (1u << (11 - 8)) |
+								(1u << (11 - 9))) & 0xfff;
+					const uint64_t tl = fn == 2 ? pt_zero_page(c->rfpi, 0xa, 0x00f)
+							    : fn == 4 ? pt_zero_page(c->rfpi, 1, mask)
+								      : pt_zero_page(c->rfpi, 5, (BEACON_SLOT << 8) | (unsigned)c->carrier);
+					make(w_mt, &n_pt, DECT_TA_PT, tl);
+					w = w_mt, wn = n_pt, sent = 'P';
+				} else w = w_nt, wn = n_nt, sent = 'N';
 			} else {
 				/* w_b was made for this frame (after the last RX, or on the access request) */
 				sent = f == B.conf_frame ? 'C' : fn == 8 ? 'Q' : f == B.ct_frame ? 'c' : 'N';

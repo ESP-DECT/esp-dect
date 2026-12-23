@@ -84,6 +84,8 @@ uint64_t dect_qt_mfn_build(uint32_t mfn24);
 #define DECT_HLC_CIPHER       0x0400u
 #define DECT_HLC_LOCREG       0x0200u
 #define DECT_HLC_CISS         0x0040u  /* call-independent supplementary services available */
+#define DECT_HLC_CLMS         0x0020u  /* CLMS service available */
+#define DECT_HLC_COMS         0x0010u  /* COMS service available */
 #define DECT_HLC_ACCESS_RIGHTS 0x0008u  /* access rights requests supported: registration open */
 /* Header + tail + R-CRC in one go. */
 void dect_afield_make(uint8_t a[8], uint8_t ta, uint8_t ba, uint64_t tail);
